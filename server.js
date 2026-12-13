@@ -14,6 +14,7 @@
 import http from "node:http";
 import worker from "./src/index.js";
 import { createPgD1 } from "./src/lib/pgD1.js";
+import { createRateLimiter, clientIp } from "./src/lib/rateLimit.js";
 
 const PORT = process.env.PORT || 10000;
 
@@ -25,6 +26,7 @@ if (!process.env.DATABASE_URL) {
 }
 
 const db = createPgD1(process.env.DATABASE_URL);
+const limiter = createRateLimiter();
 
 // env-object dat overeenkomt met wat wrangler.toml voorheen aanleverde op
 // Cloudflare — zelfde namen, zodat src/index.js en alle routes/lib-bestanden
@@ -84,6 +86,22 @@ async function sendFetchResponse(res, response) {
 
 const server = http.createServer(async (req, res) => {
   try {
+    const url = new URL("http://localhost" + req.url);
+    const wait = limiter.check({
+      method: req.method,
+      pathname: url.pathname,
+      ip: clientIp(req.headers, req.socket && req.socket.remoteAddress),
+    });
+    if (wait > 0) {
+      res.statusCode = 429;
+      res.setHeader("Content-Type", "application/json");
+      res.setHeader("Retry-After", String(wait));
+      res.setHeader("Access-Control-Allow-Origin", "*");
+      res.setHeader("Access-Control-Allow-Methods", "GET, POST, DELETE, OPTIONS");
+      res.setHeader("Access-Control-Allow-Headers", "Content-Type, Authorization");
+      res.end(JSON.stringify({ error: "Te veel verzoeken vanaf dit adres. Probeer het later opnieuw." }));
+      return;
+    }
     const body = await readBody(req);
     const request = toFetchRequest(req, body);
     const response = await worker.fetch(request, buildEnv(), {});
